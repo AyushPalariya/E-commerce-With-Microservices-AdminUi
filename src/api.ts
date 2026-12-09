@@ -2,6 +2,11 @@ import axios, { type AxiosError, type InternalAxiosRequestConfig } from 'axios'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || ''
 
+export function resolveProductImageUrl(image: string) {
+  if (!image || /^(https?:)?\/\//i.test(image) || /^(data|blob):/i.test(image)) return image
+  return `${API_BASE.replace(/\/$/, '')}/${image.replace(/^\//, '')}`
+}
+
 export interface LoginResponse {
   id: number
   name: string
@@ -38,12 +43,18 @@ export interface ProductCreate {
   colors: Array<{
     color: string
     colorOrderSequence: number
-    images: string
+    images?: string
     sizes: Array<{ size: string; amount: number }>
   }>
   avgRating: number
   gender: ProductGender
   discountPercentage: number
+}
+
+export interface ProductImageUpload {
+  productIndex: number
+  colorName: string
+  file: File
 }
 
 export interface ProductColorImageUpdate {
@@ -238,8 +249,31 @@ export const productApi = {
     const { data } = await api.get<Product>(`/products/get/${id}`)
     return data
   },
-  add: async (products: ProductCreate[]) => {
-    const { data } = await api.post<Product[]>('/products/add', products)
+  add: async (products: ProductCreate[], images: ProductImageUpload[] = []) => {
+    if (images.length === 0) {
+      const { data } = await api.post<Product[]>('/products/add', products)
+      return data
+    }
+
+    const formData = new FormData()
+    formData.append('products', new Blob([JSON.stringify(products)], { type: 'application/json' }))
+    images.forEach(({ productIndex, colorName, file }) => {
+      formData.append('productIndexes', String(productIndex))
+      formData.append('colorNames', colorName)
+      formData.append('images', file)
+    })
+    const { data } = await api.post<Product[]>('/products/add', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+    return data
+  },
+  updateImage: async (id: number, colorId: number, colorName: string, newColorName: string, file: File) => {
+    const formData = new FormData()
+    formData.append('file', file)
+    const { data } = await api.patch<Record<string, string>>(`/products/update/image/${id}`, formData, {
+      params: { colorId, colorName, newColorName },
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
     return data
   },
   update: async (

@@ -21,13 +21,13 @@ import {
   inventoryApi,
   orderApi,
   productApi,
+  resolveProductImageUrl,
   getInventoryOverview,
   userApi,
   type InventoryDto,
   type LoginResponse,
   type OrderPlace,
   type Product,
-  type ProductColorImageUpdate,
   type ReservationRecord,
   type UserProfile,
 } from './api'
@@ -122,7 +122,8 @@ function App() {
   const [editingProduct, setEditingProduct] = useState<Product | null>(null)
   const [showProductDetails, setShowProductDetails] = useState(false)
   const [viewingProduct, setViewingProduct] = useState<Product | null>(null)
-  const [productImageDrafts, setProductImageDrafts] = useState<Record<number, string>>({})
+  const [productImageFiles, setProductImageFiles] = useState<Record<number, File>>({})
+  const [productColorNameDrafts, setProductColorNameDrafts] = useState<Record<number, string>>({})
   const [productDetailsLoading, setProductDetailsLoading] = useState(false)
   const [savingProductImages, setSavingProductImages] = useState(false)
   const [productDetailsError, setProductDetailsError] = useState('')
@@ -534,14 +535,15 @@ function App() {
   const showProductDetailsById = async (id: number) => {
     setShowProductDetails(true)
     setViewingProduct(null)
-    setProductImageDrafts({})
+    setProductImageFiles({})
+    setProductColorNameDrafts({})
     setProductDetailsError('')
     setProductDetailsLoading(true)
     try {
       const product = await productApi.getById(id)
       setViewingProduct(product)
-      setProductImageDrafts(Object.fromEntries(
-        product.colors.flatMap((color) => typeof color.colorId === 'number' ? [[color.colorId, color.images]] : []),
+      setProductColorNameDrafts(Object.fromEntries(
+        product.colors.flatMap((color) => typeof color.colorId === 'number' ? [[color.colorId, color.color]] : []),
       ))
     } catch (err: unknown) {
       setProductDetailsError(err instanceof Error ? err.message : 'Unable to load product details')
@@ -553,6 +555,8 @@ function App() {
   const closeProductDetails = () => {
     setShowProductDetails(false)
     setViewingProduct(null)
+    setProductImageFiles({})
+    setProductColorNameDrafts({})
     setProductDetailsError('')
   }
 
@@ -560,28 +564,33 @@ function App() {
     event.preventDefault()
     if (!viewingProduct) return
 
-    const changedImages: ProductColorImageUpdate[] = viewingProduct.colors.flatMap((color) => {
-      const colorId = color.colorId
-      if (typeof colorId !== 'number' || productImageDrafts[colorId] === color.images) return []
-      return [{ colorId, images: productImageDrafts[colorId].trim() }]
+    const imageUploads = viewingProduct.colors.flatMap((color) => {
+      if (typeof color.colorId !== 'number' || !productImageFiles[color.colorId]) return []
+      return [{
+        colorId: color.colorId,
+        colorName: color.color,
+        newColorName: (productColorNameDrafts[color.colorId] ?? color.color).trim(),
+        file: productImageFiles[color.colorId],
+      }]
     })
-    if (changedImages.length === 0) return
-
-    const missingImage = changedImages.find((item) => !item.images)
-    if (missingImage) {
-      setProductDetailsError('Image URL cannot be empty.')
+    if (imageUploads.length === 0) return
+    if (imageUploads.some(({ newColorName }) => !newColorName)) {
+      setProductDetailsError('Color name cannot be empty.')
       return
     }
 
     setSavingProductImages(true)
     setProductDetailsError('')
     try {
-      await productApi.updateImages(viewingProduct.id, changedImages)
+      for (const { colorId, colorName, newColorName, file } of imageUploads) {
+        await productApi.updateImage(viewingProduct.id, colorId, colorName, newColorName, file)
+      }
       const updatedProduct = await productApi.getById(viewingProduct.id)
       setViewingProduct(updatedProduct)
-      setProductImageDrafts(Object.fromEntries(
-        updatedProduct.colors.flatMap((color) => typeof color.colorId === 'number' ? [[color.colorId, color.images]] : []),
+      setProductColorNameDrafts(Object.fromEntries(
+        updatedProduct.colors.flatMap((color) => typeof color.colorId === 'number' ? [[color.colorId, color.color]] : []),
       ))
+      setProductImageFiles({})
       await refresh()
     } catch (err: unknown) {
       setProductDetailsError(err instanceof Error ? err.message : 'Unable to update product images')
@@ -1002,35 +1011,68 @@ function App() {
                   <span>Category: <strong>{viewingProduct.category}</strong></span>
                   <span>Gender: <strong>{viewingProduct.gender}</strong></span>
                 </div>
-                <p className="product-image-help">Update a color’s image using its image URL. Saving changes preserves the color and size IDs used by inventory.</p>
+                <p className="product-image-help">Upload a JPG, PNG, or WEBP image up to 5 MB. You can rename that color at the same time; its variant IDs are preserved. Inventory labels are not changed.</p>
                 {viewingProduct.colors.map((color, colorIndex) => (
                   <section className="product-image-card" key={color.colorId ?? `${color.color}-${colorIndex}`}>
                     <div className="product-image-preview">
-                      {productImageDrafts[color.colorId ?? -1]
-                        ? <img src={productImageDrafts[color.colorId ?? -1]} alt={`${viewingProduct.name} - ${color.color}`} />
+                      {color.images
+                        ? <img src={resolveProductImageUrl(color.images)} alt={`${viewingProduct.name} - ${color.color}`} />
                         : <ImageIcon size={28} />}
                     </div>
                     <div className="product-image-fields">
-                      <div className="product-image-title"><strong>{color.color}</strong><span>Color ID: {color.colorId ?? 'Unavailable'}</span></div>
-                      <label>Image URL or path
+                      <div className="product-image-title"><span>Color ID: {color.colorId ?? 'Unavailable'}</span></div>
+                      <label>Color name
                         <input
                           type="text"
-                          required
-                          value={productImageDrafts[color.colorId ?? -1] ?? color.images}
+                          value={productColorNameDrafts[color.colorId ?? -1] ?? color.color}
                           disabled={typeof color.colorId !== 'number' || savingProductImages}
                           onChange={(event) => {
                             if (typeof color.colorId === 'number') {
-                              setProductImageDrafts((current) => ({ ...current, [color.colorId as number]: event.target.value }))
+                              setProductColorNameDrafts((current) => ({ ...current, [color.colorId as number]: event.target.value }))
                             }
                           }}
                         />
+                      </label>
+                      <label>Upload replacement image
+                        <input
+                          key={`${color.colorId}-${productImageFiles[color.colorId ?? -1]?.name ?? 'empty'}`}
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          disabled={typeof color.colorId !== 'number' || savingProductImages}
+                          onChange={(event) => {
+                            if (typeof color.colorId !== 'number') return
+                            const file = event.target.files?.[0] ?? null
+                            if (file && !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+                              setProductDetailsError('Choose a JPG, PNG, or WEBP image.')
+                              event.currentTarget.value = ''
+                              return
+                            }
+                            if (file && file.size > 5 * 1024 * 1024) {
+                              setProductDetailsError('Image must be 5 MB or smaller.')
+                              event.currentTarget.value = ''
+                              return
+                            }
+                            setProductDetailsError('')
+                            setProductImageFiles((current) => {
+                              const next = { ...current }
+                              if (file) next[color.colorId as number] = file
+                              else delete next[color.colorId as number]
+                              return next
+                            })
+                          }}
+                        />
+                        {productImageFiles[color.colorId ?? -1] && <small>Selected: {productImageFiles[color.colorId ?? -1].name} <button type="button" className="text-button" onClick={() => setProductImageFiles((current) => {
+                          const next = { ...current }
+                          delete next[color.colorId ?? -1]
+                          return next
+                        })}>Remove</button></small>}
                       </label>
                     </div>
                   </section>
                 ))}
                 <div className="modal-actions">
                   <button type="button" className="secondary" onClick={closeProductDetails}>Close</button>
-                  <button className="primary" type="submit" disabled={savingProductImages || !viewingProduct.colors.some((color) => typeof color.colorId === 'number' && productImageDrafts[color.colorId] !== color.images)}>
+                  <button className="primary" type="submit" disabled={savingProductImages || Object.keys(productImageFiles).length === 0}>
                     {savingProductImages ? 'Saving images...' : 'Save image changes'}
                   </button>
                 </div>
