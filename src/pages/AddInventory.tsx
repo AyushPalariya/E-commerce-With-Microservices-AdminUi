@@ -143,7 +143,7 @@ function ProductPicker({
     const timer = window.setTimeout(() => {
       setSearching(true)
       setSearchError('')
-      void productApi.search(keyword, 0, 20).then((page) => {
+      void productApi.getAll(0, 20, { search: keyword }).then((page) => {
         if (!current) return
         const matches = new Map(page.content.map((item) => [item.id, item]))
         recentlyCreatedProducts

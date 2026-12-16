@@ -19,6 +19,7 @@ import {
 import {
   adminLogin,
   inventoryApi,
+  isValidProductImageUrl,
   orderApi,
   productApi,
   resolveProductImageUrl,
@@ -28,6 +29,7 @@ import {
   type LoginResponse,
   type OrderPlace,
   type Product,
+  type ProductFilters,
   type ReservationRecord,
   type UserProfile,
 } from './api'
@@ -37,7 +39,25 @@ import './App.css'
 
 type Page = 'overview' | 'products' | 'inventory' | 'add-product' | 'add-inventory' | 'orders' | 'users'
 type InventoryView = 'stock' | 'reserved' | 'released' | 'confirmed'
+type ProductFilterDraft = {
+  averageRating: string
+  gender: string
+  onSale: string
+  color: string
+  productSize: string
+  minPrice: string
+  maxPrice: string
+}
 const PAGE_SIZE = 20
+const EMPTY_PRODUCT_FILTER_DRAFT: ProductFilterDraft = {
+  averageRating: '',
+  gender: '',
+  onSale: '',
+  color: '',
+  productSize: '',
+  minPrice: '',
+  maxPrice: '',
+}
 
 const navItems: { id: Page; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -80,7 +100,8 @@ function App() {
   const [recentlyCreatedProducts, setRecentlyCreatedProducts] = useState<Product[]>([])
   const [overviewTotals, setOverviewTotals] = useState({ products: 0, orders: 0, users: 0 })
   const [productSearchInput, setProductSearchInput] = useState('')
-  const [productKeyword, setProductKeyword] = useState('')
+  const [productFilterDraft, setProductFilterDraft] = useState<ProductFilterDraft>({ ...EMPTY_PRODUCT_FILTER_DRAFT })
+  const [productFilters, setProductFilters] = useState<ProductFilters>({})
   const [productSearchTrigger, setProductSearchTrigger] = useState(0)
   const [allUnitsInStock, setAllUnitsInStock] = useState(0)
   const [inventory, setInventory] = useState<InventoryDto[]>([])
@@ -122,7 +143,7 @@ function App() {
   const [editingProduct, setEditingProduct] = useState<Product | null>(null)
   const [showProductDetails, setShowProductDetails] = useState(false)
   const [viewingProduct, setViewingProduct] = useState<Product | null>(null)
-  const [productImageFiles, setProductImageFiles] = useState<Record<number, File>>({})
+  const [productImageUrlDrafts, setProductImageUrlDrafts] = useState<Record<number, string>>({})
   const [productColorNameDrafts, setProductColorNameDrafts] = useState<Record<number, string>>({})
   const [productDetailsLoading, setProductDetailsLoading] = useState(false)
   const [savingProductImages, setSavingProductImages] = useState(false)
@@ -188,9 +209,7 @@ function App() {
     if (page !== 'products') return
 
     let active = true
-    const request = productKeyword
-      ? productApi.search(productKeyword, productsPage, PAGE_SIZE)
-      : productApi.getAll(productsPage, PAGE_SIZE)
+    const request = productApi.getAll(productsPage, PAGE_SIZE, productFilters)
     void request.then((result) => {
         if (!active) return
         setProducts(result.content || [])
@@ -204,7 +223,7 @@ function App() {
     return () => {
       active = false
     }
-  }, [page, productKeyword, productsPage, productSearchTrigger])
+  }, [page, productFilters, productsPage, productSearchTrigger])
 
   useEffect(() => {
     if (page !== 'users') return
@@ -473,15 +492,34 @@ function App() {
 
   const submitProductSearch = (event: FormEvent) => {
     event.preventDefault()
+    const minPrice = productFilterDraft.minPrice.trim() ? Number(productFilterDraft.minPrice) : undefined
+    const maxPrice = productFilterDraft.maxPrice.trim() ? Number(productFilterDraft.maxPrice) : undefined
+    if (minPrice !== undefined && maxPrice !== undefined && minPrice > maxPrice) {
+      setError('Minimum price cannot be greater than maximum price.')
+      return
+    }
+
+    const filters: ProductFilters = {
+      search: productSearchInput.trim() || undefined,
+      averageRating: productFilterDraft.averageRating ? Number(productFilterDraft.averageRating) : undefined,
+      gender: productFilterDraft.gender || undefined,
+      onSale: productFilterDraft.onSale === '' ? undefined : productFilterDraft.onSale === 'true',
+      color: productFilterDraft.color.trim() || undefined,
+      product_size: productFilterDraft.productSize.trim() || undefined,
+      minPrice,
+      maxPrice,
+    }
+    setError('')
     setProductsPage(0)
-    setProductKeyword(productSearchInput.trim())
+    setProductFilters(filters)
     setProductSearchTrigger((value) => value + 1)
   }
 
   const clearProductSearch = () => {
     setProductSearchInput('')
+    setProductFilterDraft({ ...EMPTY_PRODUCT_FILTER_DRAFT })
     setProductsPage(0)
-    setProductKeyword('')
+    setProductFilters({})
     setProductSearchTrigger((value) => value + 1)
   }
 
@@ -535,13 +573,16 @@ function App() {
   const showProductDetailsById = async (id: number) => {
     setShowProductDetails(true)
     setViewingProduct(null)
-    setProductImageFiles({})
+    setProductImageUrlDrafts({})
     setProductColorNameDrafts({})
     setProductDetailsError('')
     setProductDetailsLoading(true)
     try {
       const product = await productApi.getById(id)
       setViewingProduct(product)
+      setProductImageUrlDrafts(Object.fromEntries(
+        product.colors.flatMap((color) => typeof color.colorId === 'number' ? [[color.colorId, color.images]] : []),
+      ))
       setProductColorNameDrafts(Object.fromEntries(
         product.colors.flatMap((color) => typeof color.colorId === 'number' ? [[color.colorId, color.color]] : []),
       ))
@@ -555,7 +596,7 @@ function App() {
   const closeProductDetails = () => {
     setShowProductDetails(false)
     setViewingProduct(null)
-    setProductImageFiles({})
+    setProductImageUrlDrafts({})
     setProductColorNameDrafts({})
     setProductDetailsError('')
   }
@@ -564,33 +605,48 @@ function App() {
     event.preventDefault()
     if (!viewingProduct) return
 
-    const imageUploads = viewingProduct.colors.flatMap((color) => {
-      if (typeof color.colorId !== 'number' || !productImageFiles[color.colorId]) return []
+    const imageUpdates = viewingProduct.colors.flatMap((color) => {
+      if (typeof color.colorId !== 'number') return []
+      const imageUrl = (productImageUrlDrafts[color.colorId] ?? color.images).trim()
+      const newColorName = (productColorNameDrafts[color.colorId] ?? color.color).trim()
+      if (imageUrl === color.images.trim() && newColorName === color.color.trim()) return []
       return [{
         colorId: color.colorId,
         colorName: color.color,
-        newColorName: (productColorNameDrafts[color.colorId] ?? color.color).trim(),
-        file: productImageFiles[color.colorId],
+        newColorName,
+        imageUrl,
       }]
     })
-    if (imageUploads.length === 0) return
-    if (imageUploads.some(({ newColorName }) => !newColorName)) {
+    if (imageUpdates.length === 0) return
+    if (imageUpdates.some(({ newColorName }) => !newColorName)) {
       setProductDetailsError('Color name cannot be empty.')
+      return
+    }
+    if (imageUpdates.some(({ imageUrl }) => !isValidProductImageUrl(imageUrl))) {
+      setProductDetailsError('Enter a valid public HTTP or HTTPS image URL for each changed color.')
       return
     }
 
     setSavingProductImages(true)
     setProductDetailsError('')
     try {
-      for (const { colorId, colorName, newColorName, file } of imageUploads) {
-        await productApi.updateImage(viewingProduct.id, colorId, colorName, newColorName, file)
+      for (const { colorId, colorName, newColorName, imageUrl } of imageUpdates) {
+        await productApi.updateImage(
+          viewingProduct.id,
+          colorId,
+          colorName,
+          imageUrl,
+          newColorName === colorName ? undefined : newColorName,
+        )
       }
       const updatedProduct = await productApi.getById(viewingProduct.id)
       setViewingProduct(updatedProduct)
+      setProductImageUrlDrafts(Object.fromEntries(
+        updatedProduct.colors.flatMap((color) => typeof color.colorId === 'number' ? [[color.colorId, color.images]] : []),
+      ))
       setProductColorNameDrafts(Object.fromEntries(
         updatedProduct.colors.flatMap((color) => typeof color.colorId === 'number' ? [[color.colorId, color.color]] : []),
       ))
-      setProductImageFiles({})
       await refresh()
     } catch (err: unknown) {
       setProductDetailsError(err instanceof Error ? err.message : 'Unable to update product images')
@@ -607,6 +663,12 @@ function App() {
   const filteredProducts = products
   const filteredUsers = users
   const filteredOrders = orders
+  const hasProductImageChanges = Boolean(viewingProduct?.colors.some((color) => {
+    if (typeof color.colorId !== 'number') return false
+    const imageUrl = (productImageUrlDrafts[color.colorId] ?? color.images).trim()
+    const colorName = (productColorNameDrafts[color.colorId] ?? color.color).trim()
+    return imageUrl !== color.images.trim() || colorName !== color.color.trim()
+  }))
 
   if (!session) {
     return (
@@ -717,10 +779,39 @@ function App() {
               <section className="panel">
                 <div className="panel-heading data-toolbar">
                   <div><h2>Product catalog</h2><p>{productsTotal} products</p></div>
-                  <form className="table-search" onSubmit={submitProductSearch}>
-                    <input value={productSearchInput} onChange={(event) => setProductSearchInput(event.target.value)} placeholder="Search products" />
-                    <button className="primary compact" type="submit"><Search size={14} />Search</button>
-                    {productKeyword && <button className="secondary compact" type="button" onClick={clearProductSearch}>Clear</button>}
+                  <form className="product-filters" onSubmit={submitProductSearch}>
+                    <label>Search products
+                      <input value={productSearchInput} onChange={(event) => setProductSearchInput(event.target.value)} placeholder="Product name or keyword" />
+                    </label>
+                    <label>Average rating
+                      <input type="number" min="0" max="5" step="0.1" value={productFilterDraft.averageRating} onChange={(event) => setProductFilterDraft((current) => ({ ...current, averageRating: event.target.value }))} placeholder="Any rating" />
+                    </label>
+                    <label>Gender
+                      <select value={productFilterDraft.gender} onChange={(event) => setProductFilterDraft((current) => ({ ...current, gender: event.target.value }))}>
+                        <option value="">All genders</option><option value="MALE">Male</option><option value="FEMALE">Female</option><option value="BOYS">Boys</option><option value="GIRLS">Girls</option><option value="UNISEX">Unisex</option>
+                      </select>
+                    </label>
+                    <label>Sale status
+                      <select value={productFilterDraft.onSale} onChange={(event) => setProductFilterDraft((current) => ({ ...current, onSale: event.target.value }))}>
+                        <option value="">Any status</option><option value="true">On sale</option><option value="false">Not on sale</option>
+                      </select>
+                    </label>
+                    <label>Color
+                      <input value={productFilterDraft.color} onChange={(event) => setProductFilterDraft((current) => ({ ...current, color: event.target.value }))} placeholder="Any color" />
+                    </label>
+                    <label>Product size
+                      <input value={productFilterDraft.productSize} onChange={(event) => setProductFilterDraft((current) => ({ ...current, productSize: event.target.value }))} placeholder="Any size" />
+                    </label>
+                    <label>Minimum price
+                      <input type="number" min="0" step="0.01" value={productFilterDraft.minPrice} onChange={(event) => setProductFilterDraft((current) => ({ ...current, minPrice: event.target.value }))} placeholder="No minimum" />
+                    </label>
+                    <label>Maximum price
+                      <input type="number" min="0" step="0.01" value={productFilterDraft.maxPrice} onChange={(event) => setProductFilterDraft((current) => ({ ...current, maxPrice: event.target.value }))} placeholder="No maximum" />
+                    </label>
+                    <div className="product-filter-actions">
+                      <button className="primary compact" type="submit"><Search size={14} />Apply filters</button>
+                      <button className="secondary compact" type="button" onClick={clearProductSearch}>Clear</button>
+                    </div>
                   </form>
                 </div>
                 <div className="table-wrap">
@@ -1011,12 +1102,12 @@ function App() {
                   <span>Category: <strong>{viewingProduct.category}</strong></span>
                   <span>Gender: <strong>{viewingProduct.gender}</strong></span>
                 </div>
-                <p className="product-image-help">Upload a JPG, PNG, or WEBP image up to 5 MB. You can rename that color at the same time; its variant IDs are preserved. Inventory labels are not changed.</p>
+                <p className="product-image-help">Enter a public HTTP or HTTPS image URL. ProductService stores the URL and does not upload image files. You can rename the color at the same time; its variant IDs are preserved. Inventory labels are not changed.</p>
                 {viewingProduct.colors.map((color, colorIndex) => (
                   <section className="product-image-card" key={color.colorId ?? `${color.color}-${colorIndex}`}>
                     <div className="product-image-preview">
-                      {color.images
-                        ? <img src={resolveProductImageUrl(color.images)} alt={`${viewingProduct.name} - ${color.color}`} />
+                      {(productImageUrlDrafts[color.colorId ?? -1] ?? color.images)
+                        ? <img src={resolveProductImageUrl(productImageUrlDrafts[color.colorId ?? -1] ?? color.images)} alt={`${viewingProduct.name} - ${color.color}`} />
                         : <ImageIcon size={28} />}
                     </div>
                     <div className="product-image-fields">
@@ -1033,47 +1124,31 @@ function App() {
                           }}
                         />
                       </label>
-                      <label>Upload replacement image
+                      <label>Image URL
                         <input
-                          key={`${color.colorId}-${productImageFiles[color.colorId ?? -1]?.name ?? 'empty'}`}
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp"
+                          type="url"
+                          value={productImageUrlDrafts[color.colorId ?? -1] ?? color.images}
                           disabled={typeof color.colorId !== 'number' || savingProductImages}
+                          placeholder="https://example.com/product-image.jpg"
+                          required
                           onChange={(event) => {
                             if (typeof color.colorId !== 'number') return
-                            const file = event.target.files?.[0] ?? null
-                            if (file && !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-                              setProductDetailsError('Choose a JPG, PNG, or WEBP image.')
-                              event.currentTarget.value = ''
-                              return
-                            }
-                            if (file && file.size > 5 * 1024 * 1024) {
-                              setProductDetailsError('Image must be 5 MB or smaller.')
-                              event.currentTarget.value = ''
-                              return
-                            }
                             setProductDetailsError('')
-                            setProductImageFiles((current) => {
-                              const next = { ...current }
-                              if (file) next[color.colorId as number] = file
-                              else delete next[color.colorId as number]
-                              return next
-                            })
+                            setProductImageUrlDrafts((current) => ({
+                              ...current,
+                              [color.colorId as number]: event.target.value,
+                            }))
                           }}
                         />
-                        {productImageFiles[color.colorId ?? -1] && <small>Selected: {productImageFiles[color.colorId ?? -1].name} <button type="button" className="text-button" onClick={() => setProductImageFiles((current) => {
-                          const next = { ...current }
-                          delete next[color.colorId ?? -1]
-                          return next
-                        })}>Remove</button></small>}
+                        <small>Enter a publicly accessible image URL.</small>
                       </label>
                     </div>
                   </section>
                 ))}
                 <div className="modal-actions">
                   <button type="button" className="secondary" onClick={closeProductDetails}>Close</button>
-                  <button className="primary" type="submit" disabled={savingProductImages || Object.keys(productImageFiles).length === 0}>
-                    {savingProductImages ? 'Saving images...' : 'Save image changes'}
+                  <button className="primary" type="submit" disabled={savingProductImages || !hasProductImageChanges}>
+                    {savingProductImages ? 'Saving changes...' : 'Save image changes'}
                   </button>
                 </div>
               </form>

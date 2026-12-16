@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { CheckCircle2, LoaderCircle, Plus, Save, Trash2 } from 'lucide-react'
-import { productApi, type Product, type ProductCreate, type ProductGender } from '../api'
+import { isValidProductImageUrl, productApi, type Product, type ProductCreate, type ProductGender } from '../api'
 import { JsonPreview } from '../components/JsonPreview'
 import { newFormKey } from '../utils/formKey'
 import { hasGeneratedInventoryIds } from '../utils/productDto'
@@ -19,7 +19,6 @@ type ColorDraft = {
   color: string
   colorOrderSequence: string
   images: string
-  imageFile: File | null
   sizes: SizeDraft[]
 }
 
@@ -44,7 +43,6 @@ function makeColor(sequence = 1): ColorDraft {
     color: '',
     colorOrderSequence: String(sequence),
     images: '',
-    imageFile: null,
     sizes: [makeSize()],
   }
 }
@@ -74,7 +72,7 @@ function productPreview(drafts: ProductDraft[]) {
     colors: product.colors.map((color) => ({
       color: color.color,
       colorOrderSequence: previewNumber(color.colorOrderSequence),
-      imageUpload: color.imageFile?.name || null,
+      images: color.images.trim() || null,
       sizes: color.sizes.map((size) => ({
         size: size.size,
         amount: previewNumber(size.amount),
@@ -111,8 +109,11 @@ function buildProductPayload(drafts: ProductDraft[]): ProductCreate[] {
       description: product.description.trim(),
       name: product.name.trim(),
       colors: product.colors.map((color, colorIndex) => {
-        if (!color.color.trim() || !color.imageFile) {
-          throw new Error(`Choose an image file for ${product.name}, color ${colorIndex + 1}.`)
+        if (!color.color.trim()) {
+          throw new Error(`Enter a color name for ${product.name}, color ${colorIndex + 1}.`)
+        }
+        if (!isValidProductImageUrl(color.images.trim())) {
+          throw new Error(`Enter a valid public HTTP or HTTPS image URL for ${product.name}, color ${colorIndex + 1}.`)
         }
         const colorOrderSequence = Number(color.colorOrderSequence)
         if (!Number.isSafeInteger(colorOrderSequence) || colorOrderSequence <= 0) {
@@ -123,6 +124,7 @@ function buildProductPayload(drafts: ProductDraft[]): ProductCreate[] {
         return {
           color: color.color.trim(),
           colorOrderSequence,
+          images: color.images.trim(),
           sizes: color.sizes.map((size) => {
             const amount = Number(size.amount)
             if (!size.size.trim() || !size.amount.trim() || !Number.isFinite(amount) || amount <= 0) {
@@ -141,7 +143,7 @@ function buildProductPayload(drafts: ProductDraft[]): ProductCreate[] {
 
 function productHasDetails(product: ProductDraft) {
   return Boolean(product.name || product.category || product.description ||
-    product.colors.some((color) => color.color || color.images || color.imageFile ||
+    product.colors.some((color) => color.color || color.images ||
       color.sizes.some((size) => size.size || size.amount)))
 }
 
@@ -196,7 +198,7 @@ export function AddProduct({ onProductsCreated }: { onProductsCreated: (products
     const product = drafts.find((item) => item.key === productKey)
     const color = product?.colors.find((item) => item.key === colorKey)
     if (!product || !color || product.colors.length <= 1) return
-    if ((color.color || color.images || color.imageFile || color.sizes.some((size) => size.size || size.amount)) &&
+    if ((color.color || color.images || color.sizes.some((size) => size.size || size.amount)) &&
       !window.confirm(`Remove color "${color.color || 'untitled'}" and its sizes?`)) return
     setDrafts((current) => current.map((item) => item.key === productKey
       ? { ...item, colors: item.colors.filter((entry) => entry.key !== colorKey) }
@@ -240,27 +242,7 @@ export function AddProduct({ onProductsCreated }: { onProductsCreated: (products
     setSuccess('')
     try {
       const payload = buildProductPayload(drafts)
-      const imageUploads = drafts.flatMap((product, productIndex) => product.colors.flatMap((color) =>
-        color.imageFile ? [{ productIndex, colorName: color.color.trim(), file: color.imageFile }] : [],
-      ))
-      if (imageUploads.some(({ file }) =>
-        !['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024,
-      )) {
-        throw new Error('Uploaded images must be JPG, PNG, or WEBP files no larger than 5 MB.')
-      }
-      if (imageUploads.length > 0) {
-        const productsWithImages = new Set(imageUploads.map((image) => image.productIndex))
-        if (productsWithImages.size !== drafts.length) {
-          throw new Error('When uploading files, select at least one image for every product in the batch.')
-        }
-        const uploadTargets = imageUploads.map(({ productIndex, colorName }) =>
-          `${productIndex}:${colorName.toLocaleLowerCase()}`,
-        )
-        if (new Set(uploadTargets).size !== uploadTargets.length) {
-          throw new Error('Uploaded color names must be unique within each product.')
-        }
-      }
-      const response = await productApi.add(payload, imageUploads)
+      const response = await productApi.add(payload)
       if (!Array.isArray(response)) {
         setResponseNeedsReview(true)
         throw new Error('ProductService did not return a product list. Check the saved products before retrying.')
@@ -296,7 +278,7 @@ export function AddProduct({ onProductsCreated }: { onProductsCreated: (products
         </div>
       </div>
       <div className="management-intro">
-        Add products as a batch and upload an image for every color. JPG, PNG, or WEBP files up to 5 MB are supported. Product, color, and size IDs are generated by ProductService.
+        Add products as a batch and provide a public HTTP or HTTPS image URL for every color. Product, color, and size IDs are generated by ProductService.
       </div>
       {error && <div className="alert error" role="alert">{error}</div>}
       {success && <div className="alert success" role="status"><CheckCircle2 size={16} />{success}</div>}
@@ -355,16 +337,7 @@ export function AddProduct({ onProductsCreated }: { onProductsCreated: (products
                   <div className="color-fields-grid">
                     <label>Color name<input value={color.color} onChange={(event) => updateColor(product.key, color.key, 'color', event.target.value)} placeholder="Black" required /></label>
                     <label>Color sequence<input type="number" min="1" step="1" value={color.colorOrderSequence} onChange={(event) => updateColor(product.key, color.key, 'colorOrderSequence', event.target.value)} required /></label>
-                    <label className="color-image-field">Upload image<input key={`${product.key}-${color.key}-${color.imageFile?.name ?? 'empty'}`} type="file" accept="image/jpeg,image/png,image/webp" required onChange={(event) => {
-                      const imageFile = event.target.files?.[0] ?? null
-                      setDrafts((current) => current.map((item) => item.key !== product.key ? item : {
-                        ...item,
-                        colors: item.colors.map((entry) => entry.key === color.key ? { ...entry, imageFile } : entry),
-                      }))
-                    }} /><small>{color.imageFile ? <>Selected: {color.imageFile.name} <button type="button" className="text-button" onClick={() => setDrafts((current) => current.map((item) => item.key !== product.key ? item : {
-                      ...item,
-                      colors: item.colors.map((entry) => entry.key === color.key ? { ...entry, imageFile: null } : entry),
-                    }))}>Remove</button></> : 'JPG, PNG, or WEBP · max 5 MB'}</small></label>
+                    <label className="color-image-field">Image URL<input type="url" value={color.images} onChange={(event) => updateColor(product.key, color.key, 'images', event.target.value)} placeholder="https://example.com/product-image.jpg" required /><small>Use a publicly accessible HTTP or HTTPS image URL.</small></label>
                   </div>
                   <div className="nested-section-heading size-section-heading">
                     <div><h4>Sizes & prices</h4></div>

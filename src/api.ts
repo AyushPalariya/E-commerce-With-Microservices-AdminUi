@@ -7,6 +7,15 @@ export function resolveProductImageUrl(image: string) {
   return `${API_BASE.replace(/\/$/, '')}/${image.replace(/^\//, '')}`
 }
 
+export function isValidProductImageUrl(image: string) {
+  try {
+    const url = new URL(image)
+    return (url.protocol === 'http:' || url.protocol === 'https:') && Boolean(url.hostname)
+  } catch {
+    return false
+  }
+}
+
 export interface LoginResponse {
   id: number
   name: string
@@ -43,23 +52,12 @@ export interface ProductCreate {
   colors: Array<{
     color: string
     colorOrderSequence: number
-    images?: string
+    images: string
     sizes: Array<{ size: string; amount: number }>
   }>
   avgRating: number
   gender: ProductGender
   discountPercentage: number
-}
-
-export interface ProductImageUpload {
-  productIndex: number
-  colorName: string
-  file: File
-}
-
-export interface ProductColorImageUpdate {
-  colorId: number
-  images: string
 }
 
 export interface InventoryDto {
@@ -130,6 +128,17 @@ export interface PageResponse<T> {
   size: number
   first: boolean
   last: boolean
+}
+
+export interface ProductFilters {
+  search?: string
+  averageRating?: number
+  gender?: string
+  onSale?: boolean
+  color?: string
+  product_size?: string
+  minPrice?: number
+  maxPrice?: number
 }
 
 export const api = axios.create({
@@ -235,13 +244,19 @@ export async function adminLogin(email: string, password: string) {
 }
 
 export const productApi = {
-  getAll: async (page = 0, size = 100) => {
-    const { data } = await api.get<PageResponse<Product>>('/products/getAll', { params: { page, size } })
-    return data
-  },
-  search: async (keyword: string, page = 0, size = 100) => {
-    const { data } = await api.get<PageResponse<Product>>('/products/search', {
-      params: { keyword, page, size },
+  getAll: async (page = 0, size = 20, filters: ProductFilters = {}) => {
+    const params: Record<string, string | number | boolean> = { page, size }
+    for (const [key, value] of Object.entries(filters)) {
+      if (value === undefined || value === null) continue
+      if (typeof value === 'string') {
+        if (value.trim()) params[key] = value.trim()
+        continue
+      }
+      params[key] = value
+    }
+
+    const { data } = await api.get<PageResponse<Product>>('/products/getAll', {
+      params,
     })
     return data
   },
@@ -249,31 +264,24 @@ export const productApi = {
     const { data } = await api.get<Product>(`/products/get/${id}`)
     return data
   },
-  add: async (products: ProductCreate[], images: ProductImageUpload[] = []) => {
-    if (images.length === 0) {
-      const { data } = await api.post<Product[]>('/products/add', products)
-      return data
-    }
-
-    const formData = new FormData()
-    formData.append('products', new Blob([JSON.stringify(products)], { type: 'application/json' }))
-    images.forEach(({ productIndex, colorName, file }) => {
-      formData.append('productIndexes', String(productIndex))
-      formData.append('colorNames', colorName)
-      formData.append('images', file)
-    })
-    const { data } = await api.post<Product[]>('/products/add', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    })
+  add: async (products: ProductCreate[]) => {
+    const { data } = await api.post<Product[]>('/products/add', products)
     return data
   },
-  updateImage: async (id: number, colorId: number, colorName: string, newColorName: string, file: File) => {
-    const formData = new FormData()
-    formData.append('file', file)
-    const { data } = await api.patch<Record<string, string>>(`/products/update/image/${id}`, formData, {
-      params: { colorId, colorName, newColorName },
-      headers: { 'Content-Type': 'multipart/form-data' },
-    })
+  updateImage: async (
+    id: number,
+    colorId: number,
+    colorName: string,
+    imageUrl: string,
+    newColorName?: string,
+  ) => {
+    const { data } = await api.patch<Record<string, string>>(
+      `/products/update/image/${id}`,
+      { imageUrl },
+      {
+        params: { colorId, colorName, newColorName },
+      },
+    )
     return data
   },
   update: async (
@@ -281,10 +289,6 @@ export const productApi = {
     fields: Partial<Pick<Product, 'name' | 'category' | 'description' | 'gender' | 'discountPercentage' | 'avgRating'>>,
   ) => {
     const { data } = await api.patch<Product>(`/products/update/${id}`, fields)
-    return data
-  },
-  updateImages: async (id: number, colorImages: ProductColorImageUpdate[]) => {
-    const { data } = await api.patch<Product>(`/products/update/${id}`, { colorImages })
     return data
   },
   delete: async (ids: number[]) => {
