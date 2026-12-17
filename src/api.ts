@@ -139,7 +139,18 @@ export interface ProductFilters {
   product_size?: string
   minPrice?: number
   maxPrice?: number
+  sortBy?: ProductSortBy
 }
+
+export type ProductSortBy =
+  | 'price_asc'
+  | 'price_desc'
+  | 'rating_asc'
+  | 'rating_desc'
+  | 'name_asc'
+  | 'name_desc'
+  | 'newest'
+  | 'oldest'
 
 export const api = axios.create({
   baseURL: API_BASE,

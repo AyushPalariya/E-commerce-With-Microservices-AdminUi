@@ -30,6 +30,7 @@ import {
   type OrderPlace,
   type Product,
   type ProductFilters,
+  type ProductSortBy,
   type ReservationRecord,
   type UserProfile,
 } from './api'
@@ -47,6 +48,7 @@ type ProductFilterDraft = {
   productSize: string
   minPrice: string
   maxPrice: string
+  sortBy: ProductSortBy | ''
 }
 const PAGE_SIZE = 20
 const EMPTY_PRODUCT_FILTER_DRAFT: ProductFilterDraft = {
@@ -57,6 +59,7 @@ const EMPTY_PRODUCT_FILTER_DRAFT: ProductFilterDraft = {
   productSize: '',
   minPrice: '',
   maxPrice: '',
+  sortBy: '',
 }
 
 const navItems: { id: Page; label: string; icon: typeof LayoutDashboard }[] = [
@@ -508,6 +511,7 @@ function App() {
       product_size: productFilterDraft.productSize.trim() || undefined,
       minPrice,
       maxPrice,
+      sortBy: productFilterDraft.sortBy || undefined,
     }
     setError('')
     setProductsPage(0)
@@ -807,6 +811,19 @@ function App() {
                     </label>
                     <label>Maximum price
                       <input type="number" min="0" step="0.01" value={productFilterDraft.maxPrice} onChange={(event) => setProductFilterDraft((current) => ({ ...current, maxPrice: event.target.value }))} placeholder="No maximum" />
+                    </label>
+                    <label>Sort by
+                      <select value={productFilterDraft.sortBy} onChange={(event) => setProductFilterDraft((current) => ({ ...current, sortBy: event.target.value as ProductSortBy | '' }))}>
+                        <option value="">Default (ID descending)</option>
+                        <option value="price_asc">Price: low to high</option>
+                        <option value="price_desc">Price: high to low</option>
+                        <option value="rating_asc">Rating: low to high</option>
+                        <option value="rating_desc">Rating: high to low</option>
+                        <option value="name_asc">Name: A to Z</option>
+                        <option value="name_desc">Name: Z to A</option>
+                        <option value="newest">Newest</option>
+                        <option value="oldest">Oldest</option>
+                      </select>
                     </label>
                     <div className="product-filter-actions">
                       <button className="primary compact" type="submit"><Search size={14} />Apply filters</button>
